@@ -3715,6 +3715,62 @@ describe('soft hyphen across text runs', () => {
   });
 });
 
+describe('textWithBreakOpportunities: the soft hyphens and zero-width spaces layout drops', () => {
+  // An exporter whose text another program wraps again (PowerPoint) needs the break
+  // opportunities back: it writes `textWithBreakOpportunities ?? text` for every run.
+  const runs = (body: string, width = 400, style = '') => collectTexts(layout({
+    html: `<p style="margin:0;${style}">${body}</p>`, width, ctx: mockCtx(),
+  }).layoutRoot);
+  const written = (texts: LayoutText[]) => texts.map((t) => t.textWithBreakOpportunities ?? t.text).join('');
+
+  it.each([
+    ['A\u00ADB', 'A\u00ADB'],
+    ['A&shy;B', 'A\u00ADB'],
+    ['A\u200BB', 'A\u200BB'],
+    ['A<wbr>B', 'A\u200BB'],
+  ])('puts back %j on one line', (body, expected) => {
+    const texts = runs(body);
+    expect(texts.map((t) => t.text).join('')).toBe('AB');
+    expect(written(texts)).toBe(expected);
+  });
+
+  it.each([
+    ['in a word', 'aaaa&shy;bbbb&#8203;', 60, 'aaaa-bbbb\u200B'],
+    ['after an inline-block', 'x<span style="display:inline-block">ib</span>&shy;tail&#8203;', 45, 'xib-tail\u200B'],
+  ])('leaves a soft hyphen a line broke at to its drawn "-" (%s)', (_, body, width, expected) => {
+    const texts = runs(body, width);
+    expect(texts.find((t) => t.text === '-')).not.toHaveProperty('textWithBreakOpportunities');
+    expect(written(texts)).toBe(expected);
+  });
+
+  it('keeps a character at a style boundary with the text before it', () => {
+    const texts = runs('<b>A</b>&shy;B');
+    expect(texts.map((t) => [t.text, t.style.fontWeight, t.textWithBreakOpportunities])).toEqual([
+      ['A', 700, 'A\u00AD'],
+      ['B', 400, undefined],
+    ]);
+  });
+
+  it.each([
+    ['uppercase', 'a&shy;b', 400, 'text-transform:uppercase', 'A\u00ADB'],
+    ['an RTL override', '<bdo dir="rtl">ab&shy;c</bdo>', 400, '', '\u202Eab\u00ADc\u202C'],
+    ['a merged RTL run', '\u05D0\u05D1&shy;\u05D2', 400, '', '\u05D0\u05D1\u00AD\u05D2'],
+    ['a word broken by overflow-wrap', 'aaaaaaaa&#8203;b', 30, 'overflow-wrap:break-word', 'aaaaaaaa\u200Bb'],
+    ['a word across runs broken by break-all', 'aa<b>bb</b>cc&#8203;d', 30, 'word-break:break-all', 'aabbcc\u200Bd'],
+    ['a word after white space a wrap drops', 'aaaa &shy;bbbb', 60, '', 'aaaa\u00ADbbbb'],
+  ])('matches the text of %s', (_, body, width, style, expected) => {
+    const texts = runs(body, width, style);
+    expect(written(texts)).toBe(expected);
+    for (const t of texts) {
+      if (t.textWithBreakOpportunities !== undefined) expect(t.textWithBreakOpportunities.replace(/[\u00AD\u200B]/g, '')).toBe(t.text);
+    }
+  });
+
+  it('is absent on text with neither character', () => {
+    for (const t of runs('AB <b>C</b>-D')) expect(t).not.toHaveProperty('textWithBreakOpportunities');
+  });
+});
+
 describe('Box model: box-sizing, shrink-to-fit, percentages', () => {
   const ROOT = 'line-height:20px';
   /** Boxes marked `background: rgb(N, 0, 1)`, by N. */

@@ -16,7 +16,8 @@ import {
   resolveChildPercentages, sameDecorationBand, textEdges, withDirection,
 } from './util.js';
 import {
-  inlineEdgeWidth, isAtomicInlineBlock, type InlineBlockLayout, type PositionedLine, type PreparedInline, type Word,
+  cutWithBreaks, inlineEdgeWidth, isAtomicInlineBlock, type InlineBlockLayout, type PositionedLine, type PreparedInline,
+  type Word,
 } from './segment.js';
 import { clampLines, clampSpent, FlowItems, flowLines, LineFlow, type LineClampState } from './flow.js';
 import { inlineBlockContentWidth, takePreparedInline } from './prepare.js';
@@ -155,6 +156,12 @@ function sameGlyphPaint(p: ResolvedStyle, q: ResolvedStyle): boolean {
     p.strokeLinejoin === q.strokeLinejoin && p.paintOrder === q.paintOrder;
 }
 
+/** The `textWithBreakOpportunities` of `words` (logical order) joined into one run; none when none has one. */
+function joinedWithBreaks(words: readonly Word[]): string | undefined {
+  return words.some((w) => w.textWithBreakOpportunities !== undefined)
+    ? words.map((w) => w.textWithBreakOpportunities ?? w.text).join('') : undefined;
+}
+
 /**
  * A line in ONE paint as a single run in the paragraph direction, so Canvas shapes it as
  * layout does (`CANVAS_BIDI_LINE`), only when Canvas alone reaches the paragraph's
@@ -183,8 +190,8 @@ function singlePaintLine(
   }
   return {
     words: [{
-      ...first, text, width: words.reduce((sum, w) => sum + w.width, 0), isSpace: false,
-      ellipsis: words[words.length - 1].ellipsis,
+      ...first, text, textWithBreakOpportunities: joinedWithBreaks(words), width: words.reduce((sum, w) => sum + w.width, 0),
+      isSpace: false, ellipsis: words[words.length - 1].ellipsis,
       levels: ownLevels.some((level) => level !== paragraphLevel) ? ownLevels : undefined,
     }],
     levels: [paragraphLevel],
@@ -230,6 +237,7 @@ function bidiLineItems(
       items.push({
         ...word,
         text: word.text.slice(a, b),
+        textWithBreakOpportunities: cutWithBreaks(word.textWithBreakOpportunities, word.text, word.text.slice(a, b), a),
         width: sum > 0 ? word.width * measured[i] / sum : 0,
       });
       levels.push(lv[a]);
@@ -319,6 +327,7 @@ function bidiLineItems(
       outWords.push({
         ...run[0],
         text: run.map((w) => w.text).join(''),
+        textWithBreakOpportunities: joinedWithBreaks(run),
         // The flow's own advances (measured with context), not a fresh measure of the joined text.
         width: run.reduce((sum, w) => sum + w.width, 0),
         isSpace: run.every((w) => w.isSpace),
@@ -448,9 +457,10 @@ function flowInlineLines(
   // The block's strut: the minimum height of every line box.
   const strutLineHeight = m.lineHeight(node.style);
   const items = new FlowItems(prepared, used?.widths, used?.layouts);
-  const lines: PositionedLine[] = flowLines(new LineFlow(
+  const flowed = flowLines(new LineFlow(
     session, items, contentWidth, node.style.whiteSpace, textIndent, false, tabMetrics, strutLineHeight, node.style,
-  )).map((line) => ({
+  ));
+  const lines: PositionedLine[] = flowed.map((line) => ({
     ...(line.breakSource && { breakSource: line.breakSource }),
     words: line.items.map((i) => items.word(i, m)),
     totalWidth: line.totalWidth,
@@ -458,6 +468,9 @@ function flowInlineLines(
     endedByHardBreak: line.endedByHardBreak,
     spaceWrap: line.spaceWrap,
   }));
+  if (prepared.withBreaks) {
+    flowed.forEach((line, k) => { if (line.softHyphen) dropBrokenSoftHyphen(lines[k].words, lines[k + 1]?.words); });
+  }
   if (session.stats) for (const line of lines) session.stats.wordObjects += line.words.length;
   // Content with no words can still make a line box (an empty inline with
   // inline-axis padding, an empty inline-block): it stands at the strut.
@@ -472,6 +485,23 @@ function flowInlineLines(
     lines[0].breakSource = { run: last, start: 0, end };
   }
   return lines;
+}
+
+/**
+ * A line that broke at a soft hyphen draws '-' for it, so its U+00AD leaves `textWithBreakOpportunities`:
+ * it closes the word before the '-', or opens the next line's first word (`dropBreakChar`).
+ */
+function dropBrokenSoftHyphen(words: Word[], next: Word[] | undefined): void {
+  const isWord = (w: Word) => w.text !== '' && !w.isSpace && !isAtomicInlineBlock(w);
+  let k = words.length - 2;
+  while (k >= 0 && !words[k].text) k--;
+  if (k >= 0 && isWord(words[k])) {
+    const w = words[k];
+    if (w.textWithBreakOpportunities?.endsWith('\u00AD')) w.textWithBreakOpportunities = w.textWithBreakOpportunities.slice(0, -1);
+  } else {
+    const w = next?.find(isWord);
+    if (w?.textWithBreakOpportunities?.startsWith('\u00AD')) w.textWithBreakOpportunities = w.textWithBreakOpportunities.slice(1);
+  }
 }
 
 /**
@@ -819,6 +849,9 @@ function emitLineText(
       // reorders nothing).
       style: withDirection(out.session, word.refs.style, rtlPiece ? 'rtl' : 'ltr'),
     };
+    if (word.textWithBreakOpportunities !== undefined && word.textWithBreakOpportunities !== word.text) {
+      node.textWithBreakOpportunities = overriddenText(word.textWithBreakOpportunities, word.refs.bidi);
+    }
     // CSS applies word-spacing to every space and NBSP. Flow stretches a
     // preserved group once and leaves an NBSP inside a word untouched.
     if (justifyExtraPerSpace > 0) {

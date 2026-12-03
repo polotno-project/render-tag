@@ -149,7 +149,7 @@ function prepareString(
 ): void {
   const m = session.measurer;
   // Zero-width spaces and soft hyphens are break opportunities; the parts share one context
-  // (Chrome kerns across both: Arimo "A&shy;V" -7.42px at 100px).
+  // (Chrome kerns across both: Arimo "A&shy;V" -7.42px at 100px). Only `textWithBreakOpportunities` keeps them.
   if (text.includes('\u200B') || text.includes('\u00AD')) {
     // A soft hyphen marks the segment before it when text follows it here (that segment may
     // be an earlier run's); one ending the text is the run boundary's (`prepareInline`).
@@ -159,6 +159,7 @@ function prepareString(
       if (part === '\u00AD' || part === '\u200B') {
         nextIsSoftHyphen = part === '\u00AD';
         if (out.sourceRun) out.sourceOffset++;
+        out.dropBreakChar(part);
         continue;
       }
       if (!part) continue;

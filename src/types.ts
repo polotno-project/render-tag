@@ -354,6 +354,12 @@ export interface LayoutText {
   justifySpacing?: number;
   type: 'text';
   text: string;
+  /**
+   * `text` with the soft hyphens (U+00AD) and zero-width spaces (U+200B, `<wbr>`) layout
+   * dropped put back in place, for text another program wraps again. Present only when the
+   * run had one. A soft hyphen a line broke at is not in it: the '-' drawn there stands for it.
+   */
+  textWithBreakOpportunities?: string;
   x: number;
   y: number; // baseline y
   width: number;

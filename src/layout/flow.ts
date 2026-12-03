@@ -8,7 +8,8 @@ import {
   forEachHyphenPiece, graphemes, isAtomicInlineBlock, isBoxEdge, isCJKCode, isEmojiCluster, isSimpleScript, MEASURE_CONTEXT,
   SEG_CJK, SEG_CLOSING_PUNCT, SEG_EMOJI, SEG_HARD_BREAK, SEG_INHERITED, SEG_NO_BREAK_BEFORE, SEG_OPENING_PUNCT,
   SEG_RUN_SEAM, SEG_SHAPED_APART, SEG_SOFT_HYPHEN, SEG_SPACE, SEG_TAB, segmentAdvance, textFlags, wordSpacingIn,
-  sourcePoint, type SourceSpan, type InlineBlockLayout, type PositionedLine, type PreparedInline, type SegmentRefs, type Word,
+  sourcePoint, cutWithBreaks, type SourceSpan, type InlineBlockLayout, type PositionedLine, type PreparedInline,
+  type SegmentRefs, type Word,
 } from './segment.js';
 
 /** How far over the grid budget a line still fits: one LayoutUnit, inclusive (120.015625px
@@ -84,6 +85,7 @@ function applyEllipsisToLine(
 export class FlowItems {
   private readonly base: number;
   private pieceSources?: Map<number, SourceSpan>;
+  private pieceWithBreaks?: Map<number, string>;
   private readonly pieceText: string[] = [];
   private readonly pieceWidth: number[] = [];
   private readonly pieceFlags: number[] = [];
@@ -110,6 +112,11 @@ export class FlowItems {
 
   text(i: number): string {
     return i < this.base ? this.prepared.text[i] : this.pieceText[i - this.base];
+  }
+
+  /** Item `i`'s text with its break characters (`PreparedInline.withBreaks`), where it has any. */
+  withBreaks(i: number): string | undefined {
+    return i < this.base ? this.prepared.withBreaks?.[i] : this.pieceWithBreaks?.get(i);
   }
 
   /** Item `i`'s text for debug entries: an atomic inline reads as its content, not U+FFFC. */
@@ -143,14 +150,17 @@ export class FlowItems {
     const span = source && text !== this.text(from)
       ? { run: source.run, start: source.start + offset, end: source.start + offset + text.length }
       : source;
-    return this.add(text, width, this.flags(from) & SEG_INHERITED, this.refs(from), context, span);
+    return this.add(text, width, this.flags(from) & SEG_INHERITED, this.refs(from), context, span,
+      cutWithBreaks(this.withBreaks(from), this.text(from), text, offset));
   }
 
   /**
    * New text continuing item `from`'s run but not its box (a soft hyphen's '-', a glued
    * chain fragment): style and declarers, never box edges.
    */
-  textOf(from: SegmentRefs, text: string, width: number, source?: SourceSpan, start?: SourceSpan): number {
+  textOf(
+    from: SegmentRefs, text: string, width: number, source?: SourceSpan, start?: SourceSpan, withBreaks?: string,
+  ): number {
     this.textOnlyRefs ??= new Map();
     let refs = this.textOnlyRefs.get(from);
     if (!refs) {
@@ -163,7 +173,7 @@ export class FlowItems {
       };
       this.textOnlyRefs.set(from, refs);
     }
-    return this.add(text, width, 0, refs, '', source && start ? { ...source, first: start } : source);
+    return this.add(text, width, 0, refs, '', source && start ? { ...source, first: start } : source, withBreaks);
   }
 
   /**
@@ -195,6 +205,7 @@ export class FlowItems {
     return {
       ...(this.prepared.sources && { source: this.source(i) }),
       text: this.text(i),
+      ...(this.prepared.withBreaks && { textWithBreakOpportunities: this.withBreaks(i) }),
       width: this.width(i),
       refs: this.refs(i),
       isSpace: (flags & SEG_SPACE) !== 0,
@@ -205,8 +216,11 @@ export class FlowItems {
     };
   }
 
-  private add(text: string, width: number, flags: number, refs: SegmentRefs, context: string, source?: SourceSpan): number {
+  private add(
+    text: string, width: number, flags: number, refs: SegmentRefs, context: string, source?: SourceSpan, withBreaks?: string,
+  ): number {
     if (source) (this.pieceSources ??= new Map()).set(this.base + this.pieceText.length, source);
+    if (withBreaks !== undefined) (this.pieceWithBreaks ??= new Map()).set(this.base + this.pieceText.length, withBreaks);
     this.pieceText.push(text);
     this.pieceWidth.push(width);
     this.pieceFlags.push(flags | textFlags(text));
@@ -226,6 +240,8 @@ interface FlowLine {
   endedByHardBreak?: boolean;
   /** Its soft wrap consumed white space (`SPACE_WRAP`). */
   spaceWrap?: true;
+  /** It ends with a soft hyphen's '-' (`dropBrokenSoftHyphen`). */
+  softHyphen?: true;
 }
 
 /**
@@ -759,6 +775,7 @@ export class LineFlow {
         const source = items.source(last);
         line.push(items.textOf(refs, '-', hyphenWidth, source && { ...source, start: source.end, suffix: '-' }));
         current.totalWidth += hyphenWidth;
+        current.softHyphen = true;
       }
     }
     if (line.length > 0 || heldPreserved || current.endedByHardBreak) {
@@ -880,6 +897,20 @@ function breakGluedChain(flow: LineFlow, start: number, end: number): boolean {
   // whole line.
   const enter = hyphenMode || anywhere || (breakWord && combined > flow.budget());
   if (!enter) return false;
+  // The fragments cut the chain's text in order: its break characters open the first and
+  // close the last (`dropBreakChar` puts none inside a chain).
+  let withBreaks: string | undefined;
+  if (items.prepared.withBreaks) {
+    withBreaks = '';
+    for (let j = start; j <= end; j++) withBreaks += items.withBreaks(j) ?? items.text(j);
+    if (withBreaks === combinedText) withBreaks = undefined;
+  }
+  let placed = 0;
+  const fragment = (refs: SegmentRefs, text: string, width: number, last?: SourceSpan, first?: SourceSpan) => {
+    const piece = items.textOf(refs, text, width, last, first, cutWithBreaks(withBreaks, combinedText, text, placed));
+    placed += text.length;
+    return piece;
+  };
 
   // Only a chain that splits needs characters, each keeping its segment's refs: style,
   // paint declarers and `parentStyle` (a vertical-align run shifts against its real parent).
@@ -967,7 +998,7 @@ function breakGluedChain(flow: LineFlow, start: number, end: number): boolean {
           }
           if (keep) {
             const keepW = keep === cur ? curW : segmentAdvance(m, state, keep, refs);
-            flow.place(items.textOf(refs, keep, keepW, cs[keepEnd - 1].source, cs[sourceStart].source), keepW, lh);
+            flow.place(fragment(refs, keep, keepW, cs[keepEnd - 1].source, cs[sourceStart].source), keepW, lh);
             sourceStart = keepEnd;
           }
           flow.wrap();
@@ -979,7 +1010,7 @@ function breakGluedChain(flow: LineFlow, start: number, end: number): boolean {
         }
         i++;
       }
-      if (cur) flow.place(items.textOf(refs, cur, curW, cs[i - 1].source, cs[sourceStart].source), curW, lh);
+      if (cur) flow.place(fragment(refs, cur, curW, cs[i - 1].source, cs[sourceStart].source), curW, lh);
     }
   };
   const measureSeg = (cs: Cell[]) => {

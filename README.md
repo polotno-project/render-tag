@@ -193,6 +193,21 @@ A text run inside an `<a href>` has the attribute's value, as written, in
 links. render-tag does not resolve, validate or style the value: use it to
 export a link (a PDF annotation, an SVG `<a>`) over the run's box.
 
+### Soft hyphens and zero-width spaces
+
+A soft hyphen (U+00AD, `&shy;`) or a zero-width space (U+200B; `<wbr>` becomes
+one) is a break opportunity, not a glyph, so no run's `text` holds it. A run
+that had one also has `textWithBreakOpportunities`: its `text` with those
+characters back in place, with the same `text-transform` and RTL override
+controls. An exporter whose text another program wraps again (PowerPoint,
+Word) writes `run.textWithBreakOpportunities ?? run.text` for each run.
+
+- A character goes with the word before it, also across an element edge:
+  `<b>A</b>&shy;B` puts it in the bold run. After white space, a `<br>` or an
+  inline-block, it goes with the word after it.
+- A soft hyphen where a line broke is not in `textWithBreakOpportunities`: the
+  `-` drawn at the end of that line stands for it.
+
 ### Metric helpers
 
 Renderers that draw `layoutRoot` themselves (SVG, PDF) call these instead of

@@ -65,6 +65,8 @@ export interface InlineBlockLayout {
 export interface Word {
   source?: SourceSpan;
   text: string;
+  /** `LayoutText.textWithBreakOpportunities` (`PreparedInline.withBreaks`). */
+  textWithBreakOpportunities?: string;
   width: number;
   refs: SegmentRefs;
   isSpace: boolean;
@@ -399,6 +401,23 @@ export interface PreparedInline {
    */
   readonly inlineBlocks: readonly number[];
   readonly percentEdges: readonly number[];
+  /** Segment text with the break characters dropped around it, where any were (`dropBreakChar`). */
+  readonly withBreaks?: readonly (string | undefined)[];
+}
+
+/** The soft hyphens and zero-width spaces opening or closing an `withBreaks` text. */
+const LEADING_BREAK_CHARS = /^[\u00AD\u200B]*/;
+const TRAILING_BREAK_CHARS = /[\u00AD\u200B]*$/;
+
+/**
+ * The `withBreaks` text of `piece`, cut from `text` at `offset`: the break characters before
+ * `text` open its first piece, those after it close its last. Undefined when it has none.
+ */
+export function cutWithBreaks(withBreaks: string | undefined, text: string, piece: string, offset: number): string | undefined {
+  if (withBreaks === undefined) return undefined;
+  const lead = offset === 0 ? LEADING_BREAK_CHARS.exec(withBreaks)![0] : '';
+  const trail = offset + piece.length === text.length ? TRAILING_BREAK_CHARS.exec(withBreaks)![0] : '';
+  return lead || trail ? lead + piece + trail : undefined;
 }
 
 /** Grows the `PreparedInline` arrays while a pass appends segments. */
@@ -415,6 +434,9 @@ export class SegmentBuilder implements PreparedInline {
   readonly refs: SegmentRefs[] = [];
   readonly inlineBlocks: number[] = [];
   readonly percentEdges: number[] = [];
+  withBreaks?: (string | undefined)[];
+  /** Break characters with no word right before them: they open the next word. */
+  private pendingBreakChars = '';
   /**
    * A character of the script the text so far ends in, '' for none (`startsScriptRun`): the
    * last one with a script of its own, but a closing bracket takes the script its opener
@@ -429,7 +451,31 @@ export class SegmentBuilder implements PreparedInline {
     return this.refs.length - 1;
   }
 
+  /**
+   * A soft hyphen or zero-width space `prepareString` drops, kept for `textWithBreakOpportunities`. It closes
+   * the word before it, across box edges, as a line that breaks at it ends with it. After white
+   * space, a forced break or an inline-block, it opens the next word instead.
+   */
+  dropBreakChar(char: string): void {
+    let k = this.count - 1;
+    while (k >= 0 && this.text[k] === '') k--;
+    if (k >= 0 && this.holdsBreakChars(this.text[k], this.flags[k], this.ref[k])) {
+      (this.withBreaks ??= [])[k] = (this.withBreaks[k] ?? this.text[k]) + char;
+    } else {
+      this.pendingBreakChars += char;
+    }
+  }
+
+  /** A word: not a box edge, white space, a forced break or an inline-block. */
+  private holdsBreakChars(text: string, flags: number, ref: number): boolean {
+    return text !== '' && text !== '\n' && !(flags & SEG_SPACE) && !this.refs[ref].inlineBlock;
+  }
+
   push(text: string, width: number, flags: number, ref: number, sourceLength = text.length): void {
+    if (this.pendingBreakChars && this.holdsBreakChars(text, flags, ref)) {
+      (this.withBreaks ??= [])[this.count] = this.pendingBreakChars + text;
+      this.pendingBreakChars = '';
+    }
     if (this.sourceRun) {
       const start = this.sourceOffset;
       this.sourceOffset += sourceLength;
