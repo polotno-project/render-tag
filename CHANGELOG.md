@@ -2,6 +2,12 @@
 
 Only the interesting, user-visible changes. Full detail lives in the git history.
 
+## 0.4.8 — 2026-12-03
+
+- Pass `captureSourceCut: true` to keep the exact HTML prefix at a line clamp and find the inline style Canvas used for the ellipsis.
+- Line boxes expose where text starts after bidirectional layout and how much space justification adds. Text runs report an override when a space expands by a different amount.
+- List items expose their numeric ordinal, including when the marker uses letters or Roman numerals, so editable lists can resume at the correct number.
+
 ## 0.4.7 — 2026-11-23
 
 - `radial-gradient` and `repeating-radial-gradient` now paint text (`background-clip: text` and `--rt-text-stroke-image`) as Chrome draws them: circles and ellipses, every size keyword and length, any `at` position. Before, such text was invisible. Thanks to @nikigan ([#5](https://github.com/polotno-project/render-tag/pull/5)).
