@@ -116,6 +116,19 @@ describe('a hanging space keeps its kern with the glyph before it', () => {
   });
 });
 
+describe('trailing spaces at a forced break across inline styles', () => {
+  it.each([
+    ['normal', 'pre-wrap'],
+    ['pre-wrap', 'normal'],
+  ])('centres a %s block with a %s span like the DOM', (block, inline) => {
+    const html = `<div style="font:40px KernArimo;text-align:center;white-space:${block}"><span style="white-space:${inline}">A   </span><br>B</div>`;
+    const dom = extractDomBoxes(html, '', 360, 'span')[0];
+    const line = layout({ html, width: 360 }).lines[0].bounds;
+    expect(Math.abs(line.x - dom.x)).toBeLessThan(MARGIN);
+    expect(Math.abs(line.width - dom.width)).toBeLessThan(MARGIN);
+  });
+});
+
 describe('kerning across an element edge', () => {
   // `continuesShaping`: Arimo kerns "AV" and "VA" ~-3px at 40px; five pairs here straddle
   // element edges. Chrome kerns across them.

@@ -543,7 +543,6 @@ export class LineFlow {
   readonly m: Measurer;
   /** No soft wrapping at all: everything up to a forced break is one line. */
   readonly noWrap: boolean;
-  private readonly keepsSpaceOnlyLines: boolean;
   /** The segment `gluedTail` last read, its width and the `endKern` after it. */
   private tailOf = -1;
   private tailWidth = 0;
@@ -555,7 +554,7 @@ export class LineFlow {
     readonly session: LayoutSession,
     readonly items: FlowItems,
     readonly contentWidth: number,
-    private readonly whiteSpace: string,
+    whiteSpace: string,
     private readonly textIndent: number,
     private readonly minContent: boolean,
     private readonly tabMetrics?: TabStops,
@@ -567,7 +566,6 @@ export class LineFlow {
     this.m = session.measurer;
     this.line = this.newLine();
     this.noWrap = whiteSpace === 'nowrap' || whiteSpace === 'pre';
-    this.keepsSpaceOnlyLines = whiteSpace === 'pre-wrap' || whiteSpace === 'pre' || whiteSpace === 'pre-line';
     if (block) {
       const isRTL = block.direction === 'rtl';
       this.blockShowsTrailingSpace = physicalAlign(block.textAlign, isRTL) !== physicalAlign('start', isRTL) ||
@@ -641,8 +639,8 @@ export class LineFlow {
    * ancestor's border or background keep it hidden. Min-content keeps the kern everywhere.
    * Box-shadow (unresolved) and RTL are unmodelled. Not on a `break-spaces` space, which
    * takes room, nor a tab, nor a collapsible space ending the paragraph or a line before a
-   * forced break, which Chrome strips before it shapes (Playfair 40px "ab say ": 110.125px
-   * wide, 109.09 kerned). break-rules-parity.
+   * forced break whose white-space collapses. At a preserving break Chrome still shapes
+   * the preceding glyph against the collapsed space (Arimo 40px "A " kerns -2.2px).
    */
   endKern(i: number): number {
     const { items, m } = this;
@@ -650,14 +648,15 @@ export class LineFlow {
     if (i >= count || (items.flags(i) & (SEG_SPACE | SEG_TAB)) !== SEG_SPACE) return 0;
     const refs = items.refs(i);
     if (refs.style.whiteSpace === 'break-spaces') return 0;
-    if (this.blockShowsTrailingSpace !== undefined &&
-        (this.blockShowsTrailingSpace || refs.style.textDecorations.length > 0 || refs.boxStyle)) return 0;
+    let stripBeforeShaping = this.blockShowsTrailingSpace !== undefined &&
+      (this.blockShowsTrailingSpace || refs.style.textDecorations.length > 0 || !!refs.boxStyle);
     if (!preservesSpaces(refs.style.whiteSpace)) {
       let next = i + 1;
       while (next < count && isBoxEdge(items.text(next), items.refs(next))) next++;
-      if (next >= count || (items.flags(next) & SEG_HARD_BREAK)) return 0;
+      if (next >= count) return 0;
+      if (items.flags(next) & SEG_HARD_BREAK) stripBeforeShaping = !preservesSpaces(items.refs(next).style.whiteSpace);
     }
-    return items.width(i) - segmentAdvance(m, m.stateOf(refs.style), items.text(i), refs);
+    return stripBeforeShaping ? 0 : items.width(i) - segmentAdvance(m, m.stateOf(refs.style), items.text(i), refs);
   }
 
   /**
@@ -739,18 +738,16 @@ export class LineFlow {
     const lastItem = line[line.length - 1];
     // A line of preserved white space keeps its height, by the space's own white-space.
     let heldPreserved = false;
-    // Trim trailing spaces: `break-spaces` keeps them; `pre`/`pre-wrap` keep them except at
-    // soft wraps (CSS Text 3 §4.1.1).
-    const preserveTrailing = this.whiteSpace === 'break-spaces'
-      || (preservesSpaces(this.whiteSpace) && !isSoftWrap);
-    if (!preserveTrailing) {
-      while (line.length > 0 && this.isSpace(line[line.length - 1])) {
-        const space = line[line.length - 1];
-        if (preservesSpaces(items.refs(space).style.whiteSpace)) heldPreserved = true;
-        current.totalWidth -= items.width(space) - this.endKern(space);
-        line.pop();
-        if (isSoftWrap) current.spaceWrap = true;
+    while (this.endsWithSpace()) {
+      const space = line[line.length - 1];
+      const whiteSpace = items.refs(space).style.whiteSpace;
+      if (preservesSpaces(whiteSpace)) {
+        if (!isSoftWrap || whiteSpace === 'break-spaces') break;
+        heldPreserved = true;
       }
+      current.totalWidth -= items.width(space) - this.endKern(space);
+      line.pop();
+      if (isSoftWrap) current.spaceWrap = true;
     }
     // A soft wrap at a soft hyphen appends a visible '-'.
     if (isSoftWrap && line.length > 0) {
@@ -764,8 +761,7 @@ export class LineFlow {
         current.totalWidth += hyphenWidth;
       }
     }
-    // In pre-wrap mode, space-only lines still need height (they are content)
-    if (line.length > 0 || (lastItem !== undefined && (this.keepsSpaceOnlyLines || heldPreserved))) {
+    if (line.length > 0 || heldPreserved || current.endedByHardBreak) {
       if (!line.length && items.prepared.sources) current.breakSource ??= items.source(lastItem);
       if (this.session.debug) {
         const text = this.text();
