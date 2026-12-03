@@ -1,5 +1,5 @@
 // Helpers more than one layout phase reads; nothing here calls into a phase.
-import type { StyledNode, LayoutText, ResolvedStyle, DecorationEntry } from '../types.js';
+import type { StyledNode, LayoutText, ResolvedStyle, DecorationEntry, TextSource } from '../types.js';
 import { isTransparent, resolvePercentages } from '../css-resolver.js';
 import type { LayoutSession } from './session.js';
 
@@ -11,6 +11,7 @@ export function transformTextRuns<T extends {
   text: string;
   style: { textTransform: string };
   wordBoundaryBefore?: boolean;
+  source?: TextSource;
 }>(
   runs: T[],
 ): T[] {
@@ -41,6 +42,24 @@ export function transformTextRuns<T extends {
         ? run.text.replace(/\p{L}/gu, (letter, index) =>
           capitals.has(offsets[runIndex] + index) ? letter.toUpperCase() : letter)
         : run.text;
+    if (run.source && text.length !== run.text.length) {
+      const node = run.source.node;
+      const point = (offset: number) => {
+        let raw = 0, painted = 0;
+        for (const character of run.text) {
+          const rendered = transform === 'lowercase' ? character.toLowerCase()
+            : transform === 'uppercase' || capitals.has(offsets[runIndex] + raw) ? character.toUpperCase() : character;
+          if (painted + rendered.length > offset) {
+            const suffix = rendered.slice(0, offset - painted);
+            return { node, offset: raw, ...(suffix && { suffix }) };
+          }
+          painted += rendered.length;
+          raw += character.length;
+        }
+        return { node, offset: raw };
+      };
+      return { ...run, text, source: { node, point } };
+    }
     return { ...run, text };
   });
 }

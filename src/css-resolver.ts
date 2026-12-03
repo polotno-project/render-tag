@@ -1,4 +1,4 @@
-import type { DecorationEntry, ResolvedStyle, StyledNode } from './types.js';
+import type { DecorationEntry, ResolvedStyle, StyledNode, TextSource } from './types.js';
 import { bidiClass } from './bidi.js';
 import { parseDeclarationList, parseStylesheet } from './css-syntax.js';
 import { SelectorMatcher, parseSelectorList, type ElementContext, type ParsedSelector } from './css-selectors.js';
@@ -48,6 +48,7 @@ interface Declaration extends Longhand {
 
 /** Options of one resolve call; the resolver itself touches no ctx. */
 export interface ResolveOptions {
+  captureSourceCut?: boolean;
   /** Viewport for vw/vh/vmin/vmax; without one, viewport units are invalid. */
   viewport?: Viewport;
   /** Measures `ch`/`ex` for a style's font, on demand; without it both are 0.5em. */
@@ -1474,19 +1475,21 @@ function listOrdinals(list: Element, cache: ListOrdinals): Map<Element, number> 
   return ordinals;
 }
 
-/** A <li>'s marker text, honoring list-style-type, <ol start>, <ol reversed> and <li value>. */
-function getListMarker(el: Element, listStyleType: string, ordinals: ListOrdinals): string | undefined {
-  if (listStyleType === 'none') return '';
-  const bullet = BULLETS[listStyleType];
-  if (bullet !== undefined) return bullet;
+/** Keep the ordinal that supplied a formatted marker, for native list exporters. */
+function getListMarker(el: Element, listStyleType: string, ordinals: ListOrdinals): Pick<StyledNode, 'listMarker' | 'listOrdinal'> | undefined {
+  const bullet = listStyleType === 'none' ? '' : BULLETS[listStyleType];
   const parent = el.parentElement;
-  if (!parent) {
-    const v = parseInt(el.getAttribute('value') ?? '', 10);
-    return formatListMarker(Number.isNaN(v) ? 1 : v, listStyleType);
+  const parentTag = parent?.tagName.toLowerCase();
+  if (bullet !== undefined && parentTag !== 'ol') return { listMarker: bullet };
+  let ordinal: number;
+  if (parent) {
+    if (parentTag !== 'ol' && parentTag !== 'ul') return undefined;
+    ordinal = listOrdinals(parent, ordinals).get(el)!;
+  } else {
+    const value = parseInt(el.getAttribute('value') ?? '', 10);
+    ordinal = Number.isNaN(value) ? 1 : value;
   }
-  const parentTag = parent.tagName.toLowerCase();
-  if (parentTag !== 'ol' && parentTag !== 'ul') return undefined;
-  return formatListMarker(listOrdinals(parent, ordinals).get(el)!, listStyleType);
+  return { listMarker: bullet ?? formatListMarker(ordinal, listStyleType), listOrdinal: ordinal };
 }
 
 const NO_DECLARATIONS: readonly Declaration[] = Object.freeze([]);
@@ -1579,9 +1582,9 @@ function cascadeOrder(
   return n;
 }
 
-function textNode(text: string, style: ResolvedStyle): StyledNode {
+function textNode(text: string, style: ResolvedStyle, source?: TextSource): StyledNode {
   // Shares its parent's style object: nothing downstream writes to a style.
-  return { element: null, tagName: '#text', style, children: [], textContent: text };
+  return { element: null, tagName: '#text', style, children: [], textContent: text, ...(source && { source }) };
 }
 
 /** Resolve styles for a DOM tree (never inserted into the document): cascade and inheritance. */
@@ -1877,17 +1880,25 @@ export function resolveStylesFromCSS(
       let depth = 0;
       for (let a = parentCtx; a; a = a.parent) if (a.tagName === 'q') depth++;
       const [open, close] = QUOTES[depth % 2];
-      children.unshift(textNode(open, style));
-      children.push(textNode(close, style));
+      children.unshift(textNode(open, style, options.captureSourceCut ? {
+        node: el,
+        point: offset => ({ node: el, offset: 0, ...(offset > 0 && { suffix: open.slice(0, offset) }) }),
+      } : undefined));
+      children.push(textNode(close, style, options.captureSourceCut ? {
+        node: el,
+        point: () => ({ node: el, offset: 1 }),
+      } : undefined));
     }
 
     return {
+      ...(options.captureSourceCut && { source: { node: el } }),
       element: el,
       tagName: tag,
       style,
       children,
       textContent: null,
-      listMarker: marker,
+      listMarker: marker?.listMarker,
+      ...(marker?.listOrdinal !== undefined && { listOrdinal: marker.listOrdinal }),
       markerStyle,
       markerHidden: markerHidden || undefined,
     };
@@ -1916,7 +1927,7 @@ export function resolveStylesFromCSS(
       }
 
       // CSS Text 3 §4.1.1: outside pre/pre-wrap/pre-line/break-spaces a newline is a space.
-      return textNode(pre || ws === 'break-spaces' ? text : text.replace(/[\n\r]/g, ' '), parentStyle);
+      return textNode(pre || ws === 'break-spaces' ? text : text.replace(/[\n\r]/g, ' '), parentStyle, options.captureSourceCut ? { node } : undefined);
     }
 
     if (node.nodeType !== ELEMENT_NODE) return null;
@@ -1925,9 +1936,9 @@ export function resolveStylesFromCSS(
     const tag = el.tagName.toLowerCase();
     if (tag === 'style' || tag === 'script') return null;
 
-    if (tag === 'br') return textNode('\n', parentStyle);
+    if (tag === 'br') return textNode('\n', parentStyle, options.captureSourceCut ? { node } : undefined);
     // <wbr> renders as a zero-width space.
-    if (tag === 'wbr') return textNode('\u200B', parentStyle);
+    if (tag === 'wbr') return textNode('\u200B', parentStyle, options.captureSourceCut ? { node } : undefined);
 
     const resolved = resolveElement(el, tag, parentStyle, parentCtx, cbWidth);
     return resolved.style.display === 'none' ? null : resolved;

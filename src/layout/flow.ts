@@ -8,7 +8,7 @@ import {
   forEachHyphenPiece, graphemes, isAtomicInlineBlock, isBoxEdge, isCJKCode, isEmojiCluster, isSimpleScript, MEASURE_CONTEXT,
   SEG_CJK, SEG_CLOSING_PUNCT, SEG_EMOJI, SEG_HARD_BREAK, SEG_INHERITED, SEG_NO_BREAK_BEFORE, SEG_OPENING_PUNCT,
   SEG_RUN_SEAM, SEG_SHAPED_APART, SEG_SOFT_HYPHEN, SEG_SPACE, SEG_TAB, segmentAdvance, textFlags, wordSpacingIn,
-  type InlineBlockLayout, type PositionedLine, type PreparedInline, type SegmentRefs, type Word,
+  sourcePoint, type SourceSpan, type InlineBlockLayout, type PositionedLine, type PreparedInline, type SegmentRefs, type Word,
 } from './segment.js';
 
 /** How far over the grid budget a line still fits: one LayoutUnit, inclusive (120.015625px
@@ -24,6 +24,12 @@ const LINE_FIT_TOLERANCE = 1 / 64;
  */
 const EDGE_BEFORE_SPACE_MAX_CLOSES = 1;
 
+function lastSource(words: Word[]): SourceSpan | undefined {
+  for (let i = words.length - 1; i >= 0; i--) {
+    if (words[i].source) return words[i].source;
+  }
+}
+
 /**
  * `-webkit-line-clamp` cut-off: trim trailing spaces and text (atomic inline-blocks
  * included) until "…" fits, then append it in the last text word's style and box.
@@ -32,11 +38,20 @@ function applyEllipsisToLine(
   session: LayoutSession,
   line: PositionedLine,
   maxWidth: number,
+  previous?: PositionedLine,
 ): void {
   const words = line.words;
   let styleIdx = words.length - 1;
   while (styleIdx >= 0 && (words[styleIdx].text === '' || isAtomicInlineBlock(words[styleIdx]))) styleIdx--;
-  if (styleIdx < 0) return;
+  if (styleIdx < 0) {
+    const last = line.breakSource ?? lastSource(words);
+    if (last) line.sourceCut = { end: sourcePoint(last, last.end) };
+    return;
+  }
+  const source = words[styleIdx].source;
+  const ellipsis = (source?.first ?? source)?.run.node;
+  const firstSpan = ellipsis && words.find(word => word.source)?.source;
+  const first = firstSpan?.first ?? firstSpan;
   const { style, parentStyle, boxStyle } = words[styleIdx].refs;
   const m = session.measurer;
   const width = m.width(m.stateOf(style), '…');
@@ -47,6 +62,13 @@ function applyEllipsisToLine(
   while (line.totalWidth + width > maxWidth && words.length && words[words.length - 1].text) {
     pop();
     popSpaces();
+  }
+  if (first) {
+    const retained = lastSource(words);
+    const prefix = retained ?? previous?.breakSource ?? (previous && lastSource(previous.words));
+    const end = prefix ? sourcePoint(prefix, prefix.end) : sourcePoint(first, first.start);
+    if (prefix?.suffix) end.suffix = (end.suffix ?? '') + prefix.suffix;
+    line.sourceCut = { end, ellipsis, ...(!retained && previous && !previous.endedByHardBreak && { ellipsisOnNewLine: true }) };
   }
   words.push({ text: '…', width, refs: { style, parentStyle, boxStyle }, isSpace: false, ellipsis: true });
   if (session.stats) session.stats.wordObjects++;
@@ -61,6 +83,7 @@ function applyEllipsisToLine(
  */
 export class FlowItems {
   private readonly base: number;
+  private pieceSources?: Map<number, SourceSpan>;
   private readonly pieceText: string[] = [];
   private readonly pieceWidth: number[] = [];
   private readonly pieceFlags: number[] = [];
@@ -79,6 +102,10 @@ export class FlowItems {
     private readonly inlineBlocks?: ReadonlyMap<number, InlineBlockLayout>,
   ) {
     this.base = prepared.count;
+  }
+
+  source(i: number): SourceSpan | undefined {
+    return i < this.base ? this.prepared.sources?.[i] : this.pieceSources?.get(i);
   }
 
   text(i: number): string {
@@ -111,15 +138,19 @@ export class FlowItems {
    * A text split or tab advance: atomics stay whole, at their prepared index. `context`: the
    * character the piece was measured after (`kernBefore`).
    */
-  cut(from: number, text: string, width: number, context = ''): number {
-    return this.add(text, width, this.flags(from) & SEG_INHERITED, this.refs(from), context);
+  cut(from: number, text: string, width: number, context = '', offset = 0): number {
+    const source = this.source(from);
+    const span = source && text !== this.text(from)
+      ? { run: source.run, start: source.start + offset, end: source.start + offset + text.length }
+      : source;
+    return this.add(text, width, this.flags(from) & SEG_INHERITED, this.refs(from), context, span);
   }
 
   /**
    * New text continuing item `from`'s run but not its box (a soft hyphen's '-', a glued
    * chain fragment): style and declarers, never box edges.
    */
-  textOf(from: SegmentRefs, text: string, width: number): number {
+  textOf(from: SegmentRefs, text: string, width: number, source?: SourceSpan, start?: SourceSpan): number {
     this.textOnlyRefs ??= new Map();
     let refs = this.textOnlyRefs.get(from);
     if (!refs) {
@@ -132,7 +163,7 @@ export class FlowItems {
       };
       this.textOnlyRefs.set(from, refs);
     }
-    return this.add(text, width, 0, refs, '');
+    return this.add(text, width, 0, refs, '', source && start ? { ...source, first: start } : source);
   }
 
   /**
@@ -162,6 +193,7 @@ export class FlowItems {
   word(i: number, m: Measurer): Word {
     const flags = this.flags(i);
     return {
+      ...(this.prepared.sources && { source: this.source(i) }),
       text: this.text(i),
       width: this.width(i),
       refs: this.refs(i),
@@ -173,7 +205,8 @@ export class FlowItems {
     };
   }
 
-  private add(text: string, width: number, flags: number, refs: SegmentRefs, context: string): number {
+  private add(text: string, width: number, flags: number, refs: SegmentRefs, context: string, source?: SourceSpan): number {
+    if (source) (this.pieceSources ??= new Map()).set(this.base + this.pieceText.length, source);
     this.pieceText.push(text);
     this.pieceWidth.push(width);
     this.pieceFlags.push(flags | textFlags(text));
@@ -185,6 +218,7 @@ export class FlowItems {
 
 /** A line one flow committed: its items (`FlowItems` indices) in order. */
 interface FlowLine {
+  breakSource?: SourceSpan;
   items: number[];
   totalWidth: number;
   lineHeight: number;
@@ -702,7 +736,7 @@ export class LineFlow {
     const items = this.items;
     const current = this.line;
     const line = current.items;
-    const hadWords = line.length > 0;
+    const lastItem = line[line.length - 1];
     // A line of preserved white space keeps its height, by the space's own white-space.
     let heldPreserved = false;
     // Trim trailing spaces: `break-spaces` keeps them; `pre`/`pre-wrap` keep them except at
@@ -725,12 +759,14 @@ export class LineFlow {
         const refs = items.refs(last);
         const hyphenWidth = softHyphenAdvance(this.m, refs.style);
         // The '-' keeps the word's clip/stroke-image declarer, else it paints transparent.
-        line.push(items.textOf(refs, '-', hyphenWidth));
+        const source = items.source(last);
+        line.push(items.textOf(refs, '-', hyphenWidth, source && { ...source, start: source.end, suffix: '-' }));
         current.totalWidth += hyphenWidth;
       }
     }
     // In pre-wrap mode, space-only lines still need height (they are content)
-    if (line.length > 0 || (hadWords && (this.keepsSpaceOnlyLines || heldPreserved))) {
+    if (line.length > 0 || (lastItem !== undefined && (this.keepsSpaceOnlyLines || heldPreserved))) {
+      if (!line.length && items.prepared.sources) current.breakSource ??= items.source(lastItem);
       if (this.session.debug) {
         const text = this.text();
         this.session.debug({
@@ -782,6 +818,7 @@ export function flowLines(flow: LineFlow): FlowLine[] {
     // Only a line with no words keeps this height (`emitLine`); the rest get `lineBoxExtent`.
     const lineHeight = flow.m.lineHeight(items.refs(i).style);
     if (items.flags(i) & SEG_HARD_BREAK) {
+      if (items.prepared.sources) flow.line.breakSource = items.source(i);
       flow.forcedBreak(lineHeight);
       continue;
     }
@@ -851,13 +888,20 @@ function breakGluedChain(flow: LineFlow, start: number, end: number): boolean {
   // Only a chain that splits needs characters, each keeping its segment's refs: style,
   // paint declarers and `parentStyle` (a vertical-align run shifts against its real parent).
   // A box edge inside the word (`abutsWithoutBreak`) is a cell with no character: its item.
-  type Cell = { ch: string; refs: SegmentRefs; edge?: number };
+  type Cell = { ch: string; refs: SegmentRefs; edge?: number; source?: SourceSpan };
   const cells: Cell[] = [];
   for (let j = start; j <= end; j++) {
     const refs = items.refs(j);
     const text = items.text(j);
     if (isBoxEdge(text, refs)) cells.push({ ch: '', refs, edge: j });
-    else for (const ch of graphemes(text)) cells.push({ ch, refs });
+    else {
+      const span = items.source(j);
+      let offset = span?.start ?? 0;
+      for (const ch of graphemes(text)) {
+        cells.push(span ? { ch, refs, source: { run: span.run, start: offset, end: offset + ch.length } } : { ch, refs });
+        offset += ch.length;
+      }
+    }
   }
   if (flow.session.stats) flow.session.stats.chainCells += cells.length;
 
@@ -897,6 +941,7 @@ function breakGluedChain(flow: LineFlow, start: number, end: number): boolean {
       const st = refs.style;
       const state = m.stateOf(st);
       const lh = m.lineHeight(st);
+      let sourceStart = i;
       let cur = '';
       let curW = 0;
       while (i < cs.length && cs[i].edge === undefined && cs[i].refs.style === st) {
@@ -912,6 +957,7 @@ function breakGluedChain(flow: LineFlow, start: number, end: number): boolean {
           // Under `break-all`, back up to the last boundary the glue allows.
           let keep = cur;
           let carry = '';
+          let keepEnd = i;
           if (anywhere) {
             const chars = graphemes(cur);
             let k = chars.length;
@@ -920,11 +966,13 @@ function breakGluedChain(flow: LineFlow, start: number, end: number): boolean {
             if (k > 0 || flow.line.items.length > 0) {
               keep = chars.slice(0, k).join('');
               carry = chars.slice(k).join('');
+              keepEnd -= chars.length - k;
             }
           }
           if (keep) {
             const keepW = keep === cur ? curW : segmentAdvance(m, state, keep, refs);
-            flow.place(items.textOf(refs, keep, keepW), keepW, lh);
+            flow.place(items.textOf(refs, keep, keepW, cs[keepEnd - 1].source, cs[sourceStart].source), keepW, lh);
+            sourceStart = keepEnd;
           }
           flow.wrap();
           cur = carry + ch;
@@ -935,7 +983,7 @@ function breakGluedChain(flow: LineFlow, start: number, end: number): boolean {
         }
         i++;
       }
-      if (cur) flow.place(items.textOf(refs, cur, curW), curW, lh);
+      if (cur) flow.place(items.textOf(refs, cur, curW, cs[i - 1].source, cs[sourceStart].source), curW, lh);
     }
   };
   const measureSeg = (cs: Cell[]) => {
@@ -973,8 +1021,10 @@ function placeSegment(flow: LineFlow, segment: number, lineHeight: number): void
     const split = splitSegment(flow, segment);
     if (split) {
       if (split.wrapFirst) flow.wrap();
+      let offset = 0;
       for (let k = 0; k < split.texts.length; k++) {
-        const piece = items.cut(segment, split.texts[k], split.widths[k], split.contexts[k]);
+        const piece = items.cut(segment, split.texts[k], split.widths[k], split.contexts[k], offset);
+        offset += split.texts[k].length;
         if (k === 0) pieceStart = piece;
         pieceEnd = piece + 1;
       }
@@ -1143,7 +1193,7 @@ export function clampLines(
     const lastLine = lines[clampN - 1];
     // A first-line cut also loses the text-indent.
     const lineMaxForEllipsis = contentWidth - (clampN === 1 ? (style.textIndent || 0) : 0);
-    applyEllipsisToLine(session, lastLine, lineMaxForEllipsis);
+    applyEllipsisToLine(session, lastLine, lineMaxForEllipsis, lines[clampN - 2]);
     // The ellipsis ends the line; it is not a source hard break.
     lastLine.endedByHardBreak = false;
     if (clamp) {

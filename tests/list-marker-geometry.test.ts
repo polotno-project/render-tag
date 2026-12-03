@@ -36,6 +36,11 @@ function listItem(source: string, width: number): LayoutBox {
   return find(layout({ html: source, width }).layoutRoot)!;
 }
 
+it('publishes the ordinal behind a formatted list marker', () => {
+  const item = listItem('<ol start="9" style="list-style-type:lower-alpha"><li>Item</li></ol>', 500);
+  expect([item.listMarker, item.listOrdinal]).toEqual(['i.', 9]);
+});
+
 /** The painted ink box of `marker` inside the square of half-side `half` around (cx, cy). */
 function paintedInk(marker: LayoutText, cx: number, cy: number, half: number) {
   const x0 = Math.floor(cx - half), y0 = Math.floor(cy - half);

@@ -40,6 +40,7 @@ function collectTextRuns(node: StyledNode): TextRun[] {
       // A #text node carries its parent element's style, so its vertical-align shifts against
       // that element's parent: `parentStyle`.
       runs.push({
+        ...(n.source && { source: n.source }),
         text: n.textContent, style: n.style, parentStyle, boxStyle, clipStyle, strokeImageStyle, bidi,
       });
       closesSinceText = 0;
@@ -63,6 +64,7 @@ function collectTextRuns(node: StyledNode): TextRun[] {
       // an atomic inline is to line breaking and bidi; empty content is only its opening edge.
       const hasText = !!n.element?.textContent;
       runs.push({
+        ...(n.source && { source: n.source }),
         text: hasText ? '\uFFFC' : '',
         style: n.style,
         wordBoundaryBefore: true,
@@ -87,10 +89,10 @@ function collectTextRuns(node: StyledNode): TextRun[] {
     // A margin lies outside the box's background: its edge belongs to the enclosing box.
     const closesBefore = closesSinceText;
     if (hasMargins) {
-      runs.push({ text: '', style: n.style, boxStyle, boxOpen: n.style, margin: true, closesBefore, bidi });
+      runs.push({ ...(n.source && { source: n.source }), text: '', style: n.style, boxStyle, boxOpen: n.style, margin: true, closesBefore, bidi });
     }
     if (hasHorizSpacing) {
-      runs.push({ text: '', style: n.style, boxStyle: newBoxStyle, boxOpen: n.style, closesBefore, bidi });
+      runs.push({ ...(n.source && { source: n.source }), text: '', style: n.style, boxStyle: newBoxStyle, boxOpen: n.style, closesBefore, bidi });
     }
 
     for (const child of n.children) {
@@ -104,9 +106,9 @@ function collectTextRuns(node: StyledNode): TextRun[] {
     }
 
     if (hasHorizSpacing) {
-      runs.push({ text: '', style: n.style, boxStyle: newBoxStyle, boxClose: n.style, bidi });
+      runs.push({ ...(n.source && { source: n.source }), text: '', style: n.style, boxStyle: newBoxStyle, boxClose: n.style, bidi });
     }
-    if (hasMargins) runs.push({ text: '', style: n.style, boxStyle, boxClose: n.style, margin: true, bidi });
+    if (hasMargins) runs.push({ ...(n.source && { source: n.source }), text: '', style: n.style, boxStyle, boxClose: n.style, margin: true, bidi });
     if (inline) closesSinceText++;
   }
 
@@ -156,6 +158,7 @@ function prepareString(
     for (const part of parts) {
       if (part === '\u00AD' || part === '\u200B') {
         nextIsSoftHyphen = part === '\u00AD';
+        if (out.sourceRun) out.sourceOffset++;
         continue;
       }
       if (!part) continue;
@@ -240,7 +243,7 @@ function prepareString(
     let j = i + 1;
     if (isCollapsibleSpace(text.charCodeAt(i))) {
       while (j < n && isCollapsibleSpace(text.charCodeAt(j))) j++;
-      out.push(' ', measureAfter(m, state, cum, ' ', run), SEG_SPACE, ref);
+      out.push(' ', measureAfter(m, state, cum, ' ', run), SEG_SPACE, ref, j - i);
       i = j;
       continue;
     }
@@ -293,6 +296,8 @@ function prepareInline(session: LayoutSession, runs: TextRun[]): PreparedInline 
   let runStart = 0;
 
   for (const run of transformTextRuns(runs)) {
+    out.sourceRun = run.source;
+    out.sourceOffset = 0;
     // Atomic inline-block: one segment at its max-content width, re-sized by the final flow
     // (`usedSegmentWidths`). Checked before the box edges: it has both.
     if (run.boxOpen && run.boxClose && run.text) {
@@ -311,7 +316,10 @@ function prepareInline(session: LayoutSession, runs: TextRun[]): PreparedInline 
       const pad = inlineEdgeWidth(run, box);
       if (pad !== 0 || box !== edge) {
         if (box !== edge) out.percentEdges.push(out.count);
-        out.push('', pad, 0, out.addRefs(run));
+        // Keeping just an opening edge retains the element up to its first child.
+        const firstChild = run.boxOpen && !run.inlineBlock && run.source?.node.firstChild;
+        if (firstChild) out.sourceRun = { node: firstChild };
+        out.push('', pad, 0, out.addRefs(run), firstChild ? 0 : 1);
         shaping = null;
       }
       continue;

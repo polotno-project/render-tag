@@ -1,12 +1,26 @@
 // The inline data model: text runs, segments and their flags, and what a text earns on
 // its own (CJK, emoji, kinsoku, the measuring context). Read by every pass; leaf module.
-import type { StyledNode, LayoutNode, ResolvedStyle, LayoutLine, LayoutLineBox } from '../types.js';
+import type { SourceCut, SourcePoint, TextSource, StyledNode, LayoutNode, ResolvedStyle, LayoutLine, LayoutLineBox } from '../types.js';
 import { bidiClass, overriddenText, type BidiContext } from '../bidi.js';
 import type { Measurer, MeasureState } from './session.js';
 
 // ── Inline text run types ──
 
+export interface SourceSpan {
+  run: TextSource;
+  start: number;
+  end: number;
+  suffix?: string;
+  /** A shaped piece can begin in another text node with the same style. */
+  first?: SourceSpan;
+}
+
+export function sourcePoint(span: SourceSpan, offset: number): SourcePoint {
+  return span.run.point?.(offset) ?? { node: span.run.node, offset };
+}
+
 export interface TextRun {
+  source?: TextSource;
   text: string;
   style: ResolvedStyle;
   /** Atomic inline-block content starts a new CSS word. */
@@ -49,6 +63,7 @@ export interface InlineBlockLayout {
 
 /** One item of a committed line as the emit pass reads it (`FlowItems.word`). */
 export interface Word {
+  source?: SourceSpan;
   text: string;
   width: number;
   refs: SegmentRefs;
@@ -68,6 +83,8 @@ export interface Word {
 
 /** A committed line as the emit pass reads it: a `FlowLine` with its items materialized. */
 export interface PositionedLine {
+  breakSource?: SourceSpan;
+  sourceCut?: SourceCut;
   words: Word[];
   totalWidth: number;
   lineHeight: number;
@@ -365,6 +382,7 @@ export function breakFlags(text: string): number {
  * Segment text is the exact measured string, never a slice of a concatenation.
  */
 export interface PreparedInline {
+  sources?: (SourceSpan | undefined)[];
   /** Text runs the content produced (`collectTextRuns`); 0 = nothing inline at all. */
   readonly runs: number;
   readonly count: number;
@@ -385,6 +403,9 @@ export interface PreparedInline {
 
 /** Grows the `PreparedInline` arrays while a pass appends segments. */
 export class SegmentBuilder implements PreparedInline {
+  sourceRun?: TextSource;
+  sourceOffset = 0;
+  sources?: (SourceSpan | undefined)[];
   runs = 0;
   count = 0;
   readonly text: string[] = [];
@@ -408,7 +429,12 @@ export class SegmentBuilder implements PreparedInline {
     return this.refs.length - 1;
   }
 
-  push(text: string, width: number, flags: number, ref: number): void {
+  push(text: string, width: number, flags: number, ref: number, sourceLength = text.length): void {
+    if (this.sourceRun) {
+      const start = this.sourceOffset;
+      this.sourceOffset += sourceLength;
+      (this.sources ??= [])[this.count] = { run: this.sourceRun, start, end: this.sourceOffset };
+    }
     this.text.push(text);
     this.width.push(width);
     // A space's text is never a forced break or punctuation.

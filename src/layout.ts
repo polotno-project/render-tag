@@ -30,12 +30,12 @@ export type { UnitPiece, UnitRun } from './layout/units.js';
 /** Parse `html` and resolve its styles; ch/ex measure on `ctx` only when used. */
 export function styleTree(
   html: string, ctx: CanvasRenderingContext2D, width: number,
-  viewport?: { width: number; height: number },
+  viewport?: { width: number; height: number }, captureSourceCut?: boolean,
 ): StyledNode {
   const { fragment, css } = parseHTML(html);
   let unitMeasurer: Measurer | undefined;
   return resolveStylesFromCSS(fragment, css, width, {
-    viewport,
+    viewport, captureSourceCut,
     fontUnits: (style) => (unitMeasurer ??= new Measurer(ctx, new Map())).fontUnits(style),
   });
 }

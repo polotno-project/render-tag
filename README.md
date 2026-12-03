@@ -111,6 +111,9 @@ interface LayoutLineBox {
   width: number;
   height: number;
   endedByHardBreak: boolean;
+  textOffsetX?: number;
+  justifySpacing?: number;
+  sourceCut?: SourceCut;
 }
 ```
 
@@ -125,6 +128,33 @@ line boxes.
 soft wraps, the end of content, and lines cut by an ellipsis. Soft-hyphen
 substitution does not affect this flag. Justification is already reflected in
 the positioned text runs; renderers should use those positions.
+
+For a native text line, start the pen at `line.x + (line.textOffsetX ?? 0)`
+in canvas coordinates. Bidi placement can move that starting point on an RTL
+line. The original rectangle still describes the line box and its background.
+
+Justification adds `line.justifySpacing ?? 0` CSS pixels per stretchable
+space group. For native word spacing, add
+`run.justifySpacing ?? line.justifySpacing ?? 0` to the run's CSS word spacing.
+The run value accounts for a group of preserved spaces that expands once,
+or a nonbreaking space inside a word that gets no expansion. Positioned runs
+already include the expansion in their widths.
+
+Pass `captureSourceCut: true` to `layout()` or `render()` to get the source
+of a CSS line clamp. The last visible line of each truncated flow has a
+`sourceCut`. Its endpoints refer to nodes in the detached, parsed DOM, so an
+exporter can keep the original ancestors, including links and list items.
+
+- `end.node` and `end.offset` give the exclusive end of the retained prefix.
+  For a text node, keep `node.data.slice(0, offset)` (UTF-16). For an element,
+  offset 0 ends before the element and 1 includes its whole subtree.
+- Append `end.suffix`, when present, at that boundary. It holds a visible
+  discretionary hyphen or the retained part of a character expanded by case conversion.
+- `ellipsis` is the source node whose style supplies the painted `…`, even
+  when its whole word was removed. Use a text node's parent or the element
+  itself for generated text. A blank cut line can have no ellipsis.
+- When `ellipsisOnNewLine` is true, start a new line before the ellipsis.
+  It displaced the whole final line after a soft wrap.
 
 Blank lines from `<br>` or preserved newlines have zero width and retain their
 height. An empty `<p></p>` creates no line box, matching native HTML. Paragraph
@@ -147,6 +177,14 @@ interface LayoutLine {
 merges text and bounds from separate flows on the same visual row, including
 table cells and list markers. Use `layoutRoot` for backgrounds, hit-testing,
 and rendering.
+
+### List numbering
+
+A list item's `LayoutBox.listOrdinal` gives its numeric counter before marker
+formatting. It follows `<ol start>`, `reversed`, and `<li value>`. Nested lists
+count independently. An ordered item keeps its ordinal with a hidden or bullet
+marker. Use `listMarker` for the displayed string and `listOrdinal` to start or
+resume an editable native list.
 
 ### Links
 

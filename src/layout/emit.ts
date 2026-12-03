@@ -451,6 +451,7 @@ function flowInlineLines(
   const lines: PositionedLine[] = flowLines(new LineFlow(
     session, items, contentWidth, node.style.whiteSpace, textIndent, false, tabMetrics, strutLineHeight, node.style,
   )).map((line) => ({
+    ...(line.breakSource && { breakSource: line.breakSource }),
     words: line.items.map((i) => items.word(i, m)),
     totalWidth: line.totalWidth,
     lineHeight: line.lineHeight,
@@ -462,6 +463,13 @@ function flowInlineLines(
   // inline-axis padding, an empty inline-block): it stands at the strut.
   if (lines.length === 0 && node.children.some(createsLineBox)) {
     lines.push({ words: [], totalWidth: 0, lineHeight: strutLineHeight });
+  }
+  // An unbroken, inkless inline context still occupies a line (a ZWSP, padding
+  // or an empty atomic). Its source ends at the last child of that context.
+  const last = node.children[node.children.length - 1]?.source;
+  if (last && lines.length === 1 && !lines[0].breakSource && !lines[0].words.some(w => w.text)) {
+    const end = last.node.nodeType === 3 ? (last.node.nodeValue?.length ?? 0) : 1;
+    lines[0].breakSource = { run: last, start: 0, end };
   }
   return lines;
 }
@@ -522,6 +530,7 @@ function emitLine(
   if (line.words.length === 0) {
     out.lineBoxes.push({
       x: lineLeftX, y, width: 0, height: line.lineHeight,
+      ...(line.sourceCut && { sourceCut: line.sourceCut }),
       endedByHardBreak: !!line.endedByHardBreak,
     });
     return line.lineHeight;
@@ -566,6 +575,10 @@ function emitLine(
     },
   };
   const lineBox: PrivateLineBox = { ...emittedLine.bounds, endedByHardBreak: !!line.endedByHardBreak };
+  // Keep line bounds for selection and backgrounds; bidi can shift the pen.
+  if (curX !== lineLeftX) lineBox.textOffsetX = curX - lineLeftX;
+  if (line.sourceCut) lineBox.sourceCut = line.sourceCut;
+  if (justifyExtraPerSpace > 0) lineBox.justifySpacing = justifyExtraPerSpace;
   if (out.session.units) {
     lineBox[LINE_BASELINE] = lineBaselineY;
     if (line.spaceWrap) lineBox[SPACE_WRAP] = true;
@@ -806,6 +819,12 @@ function emitLineText(
       // reorders nothing).
       style: withDirection(out.session, word.refs.style, rtlPiece ? 'rtl' : 'ltr'),
     };
+    // CSS applies word-spacing to every space and NBSP. Flow stretches a
+    // preserved group once and leaves an NBSP inside a word untouched.
+    if (justifyExtraPerSpace > 0) {
+      if (word.isSpace && word.text.length > 1) node.justifySpacing = justifyExtraPerSpace / word.text.length;
+      else if (!word.isSpace && word.text.includes('\u00a0')) node.justifySpacing = 0;
+    }
     // Only when vertical-align moved this run off the line — an
     // underline from an unshifted declarer still hangs off the line.
     if (baselineY !== lineBaselineY) node.lineBaselineY = lineBaselineY;

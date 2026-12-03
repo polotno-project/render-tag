@@ -11,7 +11,7 @@ export type { PaintBounds } from './shadow.js';
 export type { RenderConfig, RenderResult, LayoutConfig, LayoutResult, DrawConfig, LayoutLine };
 // The `layoutRoot` node types: a versioned contract for external renderers.
 export type {
-  LayoutBox, LayoutLineBox, LayoutText, LayoutNode, ResolvedStyle, DecorationEntry, BorderRadius,
+  LayoutBox, LayoutLineBox, SourceCut, SourcePoint, LayoutText, LayoutNode, ResolvedStyle, DecorationEntry, BorderRadius,
   CanvasFactory, ShadowOptions, TextUnit, TextUnitFragment, TextUnitLevel, TextUnitPaint,
 } from './types.js';
 export { setDOMParser, type DOMParserLike } from './dom.js';
@@ -41,7 +41,7 @@ export function layout(config: LayoutConfig): LayoutResult {
     (defaultMeasureCtx ??= createFallbackMeasureCtx(true));
 
   // Without a height, vh falls back to the width (a square viewport).
-  const tree = styleTree(html, measureCtx, width, { width, height: height || width });
+  const tree = styleTree(html, measureCtx, width, { width, height: height || width }, config.captureSourceCut);
   const { root, height: contentHeight, lines, textUnits } =
     buildLayoutTree(measureCtx, tree, width, config.debug, undefined, config.textUnits);
   const paintBounds = lazyPaintBounds(measureCtx, (ctx) => getNodePaintBounds(ctx, root));

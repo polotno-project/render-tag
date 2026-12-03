@@ -11,6 +11,31 @@ function boxes(root: LayoutBox, tag: string): LayoutBox[] {
 }
 
 describe('layout line metadata', () => {
+  it('exposes the pen position and word spacing of a justified mixed-direction line', () => {
+    const html = '<p dir="rtl" style="margin:0;font:20px monospace;text-align-last:justify;white-space:pre-wrap">אב   AB&nbsp;C ד</p>';
+    const { layoutRoot } = layout({ html, width: 400 });
+    const p = boxes(layoutRoot, 'p')[0];
+    const line = p.lineBoxes![0];
+    const runs = p.children.filter(node => node.type === 'text');
+    const left = Math.min(...runs.map(run => run.style.direction === 'rtl' ? run.x - run.width : run.x));
+    expect(line.textOffsetX).toBeLessThan(0);
+    expect(line.x + line.textOffsetX!).toBeCloseTo(left, 4);
+    const plain = layout({ html: html.replace('text-align-last:justify', 'text-align-last:start'), width: 400 });
+    const natural = boxes(plain.layoutRoot, 'p')[0].lineBoxes![0].width;
+    expect(line.justifySpacing! * 2).toBeCloseTo(400 - natural, 4);
+    expect(runs.find(run => run.text === '   ')?.justifySpacing! * 3).toBeCloseTo(line.justifySpacing!, 4);
+    expect(runs.find(run => run.text.includes('\u00a0'))?.justifySpacing).toBe(0);
+  });
+
+  it('keeps ordered-list counters across marker formats, resets and nested lists', () => {
+    const html = '<ol reversed start="9" style="list-style-type:lower-roman"><li>nine</li>' +
+      '<li value="3" style="list-style-type:none">three<ol style="list-style-type:upper-alpha"><li>one</li></ol></li>' +
+      '<li style="list-style-type:disc">two</li><li>one</li></ol><ul><li>bullet</li></ul>';
+    const items = boxes(layout({ html, width: 400 }).layoutRoot, 'li');
+    expect(items.map(item => item.listOrdinal)).toEqual([9, 3, 1, 2, 1, undefined]);
+    expect(items.map(item => item.listMarker)).toEqual(['ix.', '', 'A.', '•', 'i.', '•']);
+  });
+
   it('distinguishes a hard break from an otherwise identical soft wrap', () => {
     const ctx = document.createElement('canvas').getContext('2d')!;
     ctx.font = '20px Arial';

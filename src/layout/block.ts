@@ -170,6 +170,7 @@ export function layoutBlock(
     tagName: node.tagName,
     children: [],
     listMarker: node.listMarker,
+    ...(node.listOrdinal !== undefined && { listOrdinal: node.listOrdinal }),
   };
 
   if (style.display === 'flex' || style.display === 'table') {

@@ -17,6 +17,8 @@ export interface ShadowOptions {
 }
 
 interface LayoutInput {
+  /** Retain the detached DOM endpoints of a line clamp in its last line box. */
+  captureSourceCut?: boolean;
   /** HTML string to render (include <style> tags for CSS) */
   html: string;
   /** Width of the rendering area in CSS pixels */
@@ -325,6 +327,7 @@ export interface ResolvedStyle {
 
 /** A node in our styled tree (no positions — layout computes those) */
 export interface StyledNode {
+  source?: TextSource;
   /** Original DOM element (null for text nodes) */
   element: Element | null;
   /** Tag name in lowercase, '#text' for text nodes */
@@ -337,6 +340,8 @@ export interface StyledNode {
   textContent: string | null;
   /** For list items: the marker text (e.g. "•", "1.") */
   listMarker?: string;
+  /** List counter for ordered items and other numerically formatted markers. */
+  listOrdinal?: number;
   /** For list items: properties set by `::marker` rules (unset keys fall back to the `<li>`). */
   markerStyle?: Partial<ResolvedStyle>;
   /** For list items: `::marker { content: none }` hides the marker. */
@@ -345,6 +350,8 @@ export interface StyledNode {
 
 /** A positioned text run ready for canvas rendering */
 export interface LayoutText {
+  /** Per-character justify expansion when this run differs from the line: a preserved space group or an unexpanded NBSP. */
+  justifySpacing?: number;
   type: 'text';
   text: string;
   x: number;
@@ -360,8 +367,36 @@ export interface LayoutText {
   strokeImage?: { image: string; x: number; y: number; width: number; height: number };
 }
 
+/** Origin of a styled text leaf, including generated quotes. */
+export interface TextSource {
+  node: Node;
+  point?: (offset: number) => SourcePoint;
+}
+
+/** A position in the detached DOM used for layout. */
+export interface SourcePoint {
+  node: Node;
+  /** UTF-16 text offset; for an element, 0 is before it and 1 is after it. */
+  offset: number;
+  /** Visible part of a character expanded by text-transform, or a discretionary hyphen. */
+  suffix?: string;
+}
+
+export interface SourceCut {
+  end: SourcePoint;
+  /** Node supplying the ellipsis style. A blank cut line draws no ellipsis. */
+  ellipsis?: Node;
+  /** All the words on this wrapped line were displaced by the ellipsis. */
+  ellipsisOnNewLine?: boolean;
+}
+
 /** A line box in canvas coordinates, before the lossy `result.lines` merge. */
 export interface LayoutLineBox {
+  sourceCut?: SourceCut;
+  /** Extra advance of each stretchable space group, in CSS pixels. */
+  justifySpacing?: number;
+  /** Offset from the line box's x to the first physical advance after bidi placement. */
+  textOffsetX?: number;
   x: number;
   y: number;
   width: number;
@@ -383,6 +418,8 @@ export interface LayoutBox {
   /** This box's own inline lines, blank ones included (width 0). */
   lineBoxes?: LayoutLineBox[];
   listMarker?: string;
+  /** List counter for ordered items and other numerically formatted markers. */
+  listOrdinal?: number;
 }
 
 export type LayoutNode = LayoutText | LayoutBox;
