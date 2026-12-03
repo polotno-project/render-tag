@@ -2,6 +2,11 @@
 
 Only the interesting, user-visible changes. Full detail lives in the git history.
 
+## 0.5.0 — 2026-12-03
+
+- Editable text exporters can use `run.textWithBreakOpportunities ?? run.text` to preserve soft hyphens, zero-width spaces, and `<wbr>` when another program wraps the text.
+- Trailing spaces before `<br>` follow the inline element’s `white-space` setting. Centered text now lines up with Chrome when a span and its paragraph handle spaces differently.
+
 ## 0.4.8 — 2026-12-03
 
 - Pass `captureSourceCut: true` to keep the exact HTML prefix at a line clamp and find the inline style Canvas used for the ellipsis.
