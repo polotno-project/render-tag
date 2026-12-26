@@ -2,6 +2,10 @@
 
 Only the interesting, user-visible changes. Full detail lives in the git history.
 
+## 0.5.1 — 2026-12-26
+
+- A unitless `line-height` written with 7 or 8 digits (`1.6583333`) gives the line height Chrome gives. Some came out 1/64px short, which could move a line of text by a pixel.
+
 ## 0.5.0 — 2026-12-03
 
 - Editable text exporters can use `run.textWithBreakOpportunities ?? run.text` to preserve soft hyphens, zero-width spaces, and `<wbr>` when another program wraps the text.
