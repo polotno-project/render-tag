@@ -2,9 +2,13 @@
 
 Only the interesting, user-visible changes. Full detail lives in the git history.
 
+## 0.5.2 — 2026-12-26
+
+- Line heights are 0.5.0's again. Matching Chrome's last 1/64px in 0.5.1 changed computed ratios in existing designs, and could move a line of text by a pixel.
+
 ## 0.5.1 — 2026-12-26
 
-- A unitless `line-height` is multiplied in 32-bit floats, as Chrome does. It changes some computed ratios (`83px` × `123/83`) by 1/64px, which can move a line of text by a pixel. Taken back in the next version: designs were made for the old heights.
+- A unitless `line-height` is multiplied in 32-bit floats, as Chrome does. It changes some computed ratios (`83px` × `123/83`) by 1/64px, which can move a line of text by a pixel. Taken back in 0.5.2.
 
 ## 0.5.0 — 2026-12-03
 
