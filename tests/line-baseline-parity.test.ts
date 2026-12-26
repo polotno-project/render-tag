@@ -110,6 +110,11 @@ describe('line pitch', () => {
     { size: 13.6, lineHeight: '1.25' },
     { size: 17.3, lineHeight: '1.85' },
     { size: 8.7, lineHeight: '1.15' },
+    // A ratio written with 7 or 8 digits falls a hair short of a grid line;
+    // Blink multiplies in 32-bit floats, which reach it or not.
+    { size: 30, lineHeight: '1.6583333' },
+    { size: 12, lineHeight: '1.3333333' },
+    { size: 16, lineHeight: '1.24999996' },
     // A percentage is an INTEGER percentage in Blink and WebKit: 162.9% acts
     // as 162%, and 133.3% as 133%.
     { size: 16, lineHeight: '133.3%' },

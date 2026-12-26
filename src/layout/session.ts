@@ -697,12 +697,14 @@ function lineHeightMultiplier(style: ResolvedStyle): number | undefined {
 
 /**
  * Line box height of a UNITLESS line-height, as Blink lays it on its 1/64px LayoutUnit grid:
- * the font-size rounded onto the grid, the product floored onto it in double (14px x 1.6 =
- * 22.390625). line-baseline-parity.
+ * the font-size rounded onto the grid, times the number held as a percentage, in 32-bit
+ * floats, cut down to the grid (14px x 1.6 = 22.390625; 30px x 1.6583333 is a whole 49.75).
+ * line-baseline-parity.
  */
 function multipliedLineHeight(fontSize: number, multiplier: number): number {
-  // The epsilon keeps 20 x 1.15 (22.999999999999996) on its grid line, as Blink does.
-  return Math.floor((Math.round(fontSize * 64) / 64) * multiplier * 64 + 1e-6) / 64;
+  const { fround } = Math;
+  const size = Math.round(fround(fontSize) * 64) / 64;
+  return Math.floor(fround(fround(size * fround(multiplier * 100)) / 100) * 64) / 64;
 }
 
 /** The used height of a computed line-height LENGTH: Blink rounds it to 1/64px. Idempotent. */
